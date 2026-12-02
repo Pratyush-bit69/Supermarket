@@ -26,6 +26,27 @@ pip install -r requirements.txt
 
 python main.py
 
+## Configuration
+
+Database and admin credentials are read from environment variables, not from
+source code. Create a local `.env` file from the template and fill in your own
+values:
+
+```
+cp .env.example .env
+```
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `DB_HOST` | MySQL host | `localhost` |
+| `DB_USER` | MySQL user | `root` |
+| `DB_PASSWORD` | MySQL password (required) | - |
+| `DB_NAME` | Database name | `supermarket` |
+| `ADMIN_USER` | In-app admin username | `admin` |
+| `ADMIN_PASSWORD` | In-app admin password | - |
+
+`.env` is gitignored. Never commit real credentials.
+
 ## Data & Assets
 
 - D:\Amd\repos_sync\Supermarket\no.jpg

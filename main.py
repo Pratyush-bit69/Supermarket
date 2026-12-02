@@ -1,3 +1,5 @@
+import os
+
 import mysql.connector as mc
 from kivy.lang import Builder
 from kivy.uix.screenmanager import Screen, ScreenManager
@@ -10,6 +12,23 @@ from kivymd.uix.menu import MDDropdownMenu
 from kivymd.uix.pickers import MDDatePicker
 from kivy.metrics import dp
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    # python-dotenv is optional; environment variables can be set directly.
+    pass
+
+
+def _require(name):
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(
+            f"{name} is not set. Copy .env.example to .env and fill in your credentials."
+        )
+    return value
+
 
 class ContentNavigationDrawer(MDScrollView):
     screen_manager = ObjectProperty()
@@ -18,11 +37,19 @@ class ContentNavigationDrawer(MDScrollView):
 class IconListItem(OneLineIconListItem):
     icon = StringProperty()
 
+DB_HOST = os.environ.get("DB_HOST", "localhost")
+DB_USER = os.environ.get("DB_USER", "root")
+DB_PASSWORD = _require("DB_PASSWORD")
+DB_NAME = os.environ.get("DB_NAME", "supermarket")
+
+ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")
+
 conn = mc.connect(
-    host="localhost",
-    user="root",
-    password="***REMOVED***",
-    database="supermarket"
+    host=DB_HOST,
+    user=DB_USER,
+    password=DB_PASSWORD,
+    database=DB_NAME,
 )
 
 c = conn.cursor()
@@ -524,7 +551,11 @@ class Example(MDApp):
         conn.commit()
 
     def checkedlog(self):
-        if self.root.ids.username.text=="admin" and self.root.ids.password.text=='***REMOVED***':
+        if (
+            ADMIN_PASSWORD
+            and self.root.ids.username.text == ADMIN_USER
+            and self.root.ids.password.text == ADMIN_PASSWORD
+        ):
             self.root.ids.loggedin.disabled=False
         else:
             self.root.ids.loggedin.disabled=True

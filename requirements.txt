@@ -1,0 +1,4 @@
+kivy
+kivymd
+mysql-connector-python
+python-dotenv
