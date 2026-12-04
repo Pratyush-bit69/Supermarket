@@ -1,38 +1,40 @@
-﻿# Supermarket
+# Supermarket
 
-## Overview
+Kivy / KivyMD desktop application for managing supermarket inventory, employees, customers, promotions, and point-of-sale billing backed by MySQL.
 
-Kivy-based supermarket desktop/mobile interface prototype.
+## Features
 
-## Tech Stack
+- Admin login screen with constant-time credential verification and locked navigation drawer prior to authentication
+- Product catalog CRUD (add, update MRP, delete, filter by department, list all)
+- Employee management (add, update, delete, list all, lookup by customer)
+- Customer registration and purchase tracking
+- Promo code management (create, update, delete, filter by department)
+- Transaction billing using product MRP with optional promo code discounts and cumulative customer spending
 
-- Python
-- Kivy
+## Project Structure
 
-## Repository Contents
+- `main.py` — Application logic, billing/auth helpers, and lazy MySQL database integration
+- `mainscreen.kv` — KivyMD screen definitions and navigation layout
+- `schema.sql` — MySQL schema and seed departments/suppliers
+- `.env.example` — Environment variable template
+- `requirements.txt` — Python dependencies (pinned to `kivymd<2.0.0`)
+- `tests/test_smoke.py` — Automated syntax, KV sanity, billing, and auth verification
 
-- D:\Amd\repos_sync\Supermarket\.gitignore
-- D:\Amd\repos_sync\Supermarket\KGPrimaryPenmanship.ttf
-- D:\Amd\repos_sync\Supermarket\main.py
-- D:\Amd\repos_sync\Supermarket\mainscreen.kv
-- D:\Amd\repos_sync\Supermarket\no.jpg
-- D:\Amd\repos_sync\Supermarket\README.md
+## Setup
 
-## Quick Start
+### 1. Database Setup
 
-python -m venv .venv
-.venv\\Scripts\\activate   # Windows
-pip install -r requirements.txt
+Create the MySQL tables and seed lookup rows:
 
-python main.py
-
-## Configuration
-
-Database and admin credentials are read from environment variables, not from
-source code. Create a local `.env` file from the template and fill in your own
-values:
-
+```bash
+mysql -u root -p < schema.sql
 ```
+
+### 2. Environment Configuration
+
+Copy `.env.example` to `.env` and fill in your credentials (`.env` is gitignored):
+
+```bash
 cp .env.example .env
 ```
 
@@ -43,15 +45,24 @@ cp .env.example .env
 | `DB_PASSWORD` | MySQL password (required) | - |
 | `DB_NAME` | Database name | `supermarket` |
 | `ADMIN_USER` | In-app admin username | `admin` |
-| `ADMIN_PASSWORD` | In-app admin password | - |
+| `ADMIN_PASSWORD` | In-app admin password (required) | - |
 
-`.env` is gitignored. Never commit real credentials.
+### 3. Install & Run
 
-## Data & Assets
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python3 main.py
+```
 
-- D:\Amd\repos_sync\Supermarket\no.jpg
+## Running Tests
 
-## Notes
+```bash
+pip install pytest
+pytest
+```
 
-- README refreshed and standardized on March 2026.
-- Keep this file aligned with actual implementation updates.
+## License
+
+[MIT](LICENSE)

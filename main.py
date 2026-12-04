@@ -1,16 +1,17 @@
+import hmac
+import logging
 import os
+from pathlib import Path
 
 import mysql.connector as mc
 from kivy.lang import Builder
-from kivy.uix.screenmanager import Screen, ScreenManager
-from kivymd.uix.scrollview import MDScrollView
+from kivy.metrics import dp
+from kivy.properties import ObjectProperty, StringProperty
 from kivymd.app import MDApp
 from kivymd.uix.list import OneLineIconListItem
-from kivy.properties import ObjectProperty
-from kivy.properties import StringProperty
 from kivymd.uix.menu import MDDropdownMenu
 from kivymd.uix.pickers import MDDatePicker
-from kivy.metrics import dp
+from kivymd.uix.scrollview import MDScrollView
 
 try:
     from dotenv import load_dotenv
@@ -20,329 +21,309 @@ except ImportError:
     # python-dotenv is optional; environment variables can be set directly.
     pass
 
+LOGGER = logging.getLogger(__name__)
 
-def _require(name):
-    value = os.environ.get(name)
-    if not value:
-        raise RuntimeError(
-            f"{name} is not set. Copy .env.example to .env and fill in your credentials."
+SUPPLIER_ID_BY_INDEX = {
+    "0": 1,  # 1:Stationary:Kumar
+    "1": 2,  # 2:Grocery:Gowda
+    "2": 3,  # 3:Clothes:Pandey
+    "3": 4,  # 4:Fruits:Sharma
+    "4": 5,  # 5:Vegetables:Thakur
+    "5": 6,  # 6:Frozen_department:Gokul
+    "6": 7,  # 7:Kid_section:Prashanth
+    "7": 8,  # 8:Household:Sulaiman
+}
+
+PRODUCT_TYPE_BY_INDEX = {
+    "0": "stationary",
+    "1": "grocery",
+    "2": "fruits",
+    "3": "vegetables",
+    "4": "frozen department",
+    "5": "clothes",
+    "6": "kid section",
+    "7": "household",
+}
+
+
+def next_id_from_max(rows) -> int:
+    """Safely compute next integer ID even when a table is empty."""
+    if not rows or rows[0] is None or rows[0][0] is None:
+        return 1
+    return int(rows[0][0]) + 1
+
+
+def calculate_line_total(unit_mrp: float, qty: int) -> float:
+    """Compute line item price using MRP and positive quantity."""
+    if qty <= 0:
+        raise ValueError("Quantity must be a positive integer.")
+    if unit_mrp < 0:
+        raise ValueError("MRP cannot be negative.")
+    return float(unit_mrp) * qty
+
+
+def calculate_discounted_bill(items: list[float], discount_percent: float = 0.0) -> float:
+    """Compute total bill after applying a clamped percentage discount."""
+    subtotal = float(sum(items))
+    clamped = max(0.0, min(100.0, float(discount_percent)))
+    return round(subtotal * (1.0 - clamped / 100.0), 2)
+
+
+def verify_admin_credentials(
+    username: str,
+    password: str,
+    expected_user: str | None = None,
+    expected_password: str | None = None,
+) -> tuple[bool, str]:
+    """Verify admin credentials using constant-time comparison."""
+    exp_user = os.environ.get("ADMIN_USER", "admin") if expected_user is None else expected_user
+    exp_pass = os.environ.get("ADMIN_PASSWORD") if expected_password is None else expected_password
+
+    if not exp_pass:
+        return (
+            False,
+            "ADMIN_PASSWORD is not configured. Copy .env.example to .env and set ADMIN_PASSWORD.",
         )
-    return value
+
+    user_ok = hmac.compare_digest(username or "", exp_user or "")
+    pass_ok = hmac.compare_digest(password or "", exp_pass)
+    if user_ok and pass_ok:
+        return True, "Authenticated."
+    return False, "Invalid username or password."
+
+
+def parse_int_field(raw: str, field_name: str) -> int | None:
+    """Parse an integer input string, returning None on invalid input."""
+    text = (raw or "").strip()
+    if not text:
+        LOGGER.warning("Missing required numeric field: %s", field_name)
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        LOGGER.warning("Invalid integer for %s: %r", field_name, text)
+        return None
+
+
+def parse_float_field(raw: str, field_name: str) -> float | None:
+    """Parse a numeric input string, returning None on invalid input."""
+    text = (raw or "").strip()
+    if not text:
+        LOGGER.warning("Missing required numeric field: %s", field_name)
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        LOGGER.warning("Invalid number for %s: %r", field_name, text)
+        return None
+
+
+def create_db_connection():
+    """Create a MySQL connection from environment variables (deferred until runtime)."""
+    password = os.environ.get("DB_PASSWORD")
+    if not password:
+        raise RuntimeError(
+            "DB_PASSWORD is not set. Copy .env.example to .env and fill in your credentials."
+        )
+    return mc.connect(
+        host=os.environ.get("DB_HOST", "localhost"),
+        user=os.environ.get("DB_USER", "root"),
+        password=password,
+        database=os.environ.get("DB_NAME", "supermarket"),
+    )
 
 
 class ContentNavigationDrawer(MDScrollView):
     screen_manager = ObjectProperty()
     nav_drawer = ObjectProperty()
 
+
 class IconListItem(OneLineIconListItem):
     icon = StringProperty()
 
-DB_HOST = os.environ.get("DB_HOST", "localhost")
-DB_USER = os.environ.get("DB_USER", "root")
-DB_PASSWORD = _require("DB_PASSWORD")
-DB_NAME = os.environ.get("DB_NAME", "supermarket")
-
-ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD")
-
-conn = mc.connect(
-    host=DB_HOST,
-    user=DB_USER,
-    password=DB_PASSWORD,
-    database=DB_NAME,
-)
-
-c = conn.cursor()
 
 class Example(MDApp):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.screen=Builder.load_file("mainscreen.kv")
-        self.prod = ''
+        kv_path = Path(__file__).resolve().parent / "mainscreen.kv"
+        self.screen = Builder.load_file(str(kv_path))
+        self.prod = ""
         self.supp = 0
+        self.value = None
+        self.value_2 = None
         self.value_3 = None
-        self.z = []
-        self.emp_id=0
-        # menu = [{
-        #         "viewclass": "IconListItem",
-        #         "text": 'Stationary',
-        #         "height": dp(56),
-        #         "icon": "pencil",
-        #         "on_release": lambda x="0": self.menu_callback(x)
-        #     },
-        #     {
-        #         "height": dp(56),
-        #         "text": 'Grocery',
-        #         "icon": "barley",
-        #         "viewclass": "IconListItem",
-        #         "on_release": lambda x="1": self.menu_callback(x)
-        #     },
-        #     {
-        #         "text": "Fruits",
-        #         "icon": "fruit-cherries",
-        #         "height": dp(56),
-        #         "viewclass": "IconListItem",
-        #         "on_release": lambda x="2": self.menu_callback(x)
-        #     },
-        #     {
-        #         "text": "Vegeatables",
-        #         "icon": "weather-night",
-        #         "height": dp(56),
-        #         "viewclass": "IconListItem",
-        #         "on_release": lambda x="3": self.menu_callback(x)
-        #     },
-        #     {
-        #         "text": "Frozen department",
-        #         "icon": "coffee",
-        #         "height": dp(56),
-        #         "viewclass": "IconListItem",
-        #         "on_release": lambda x="4": self.menu_callback(x)
-        #     },
-        #     {
-        #         "text": "Clothes",
-        #         "icon": "pill",
-        #         "height": dp(56),
-        #         "viewclass": "IconListItem",
-        #         "on_release": lambda x="5": self.menu_callback(x)
-        #     },
-        #     {
-        #         "text": "Kid section",
-        #         "icon": "cart-outline",
-        #         "height": dp(56),
-        #         "viewclass": "IconListItem",
-        #         "on_release": lambda x="6": self.menu_callback(x)
-        #     },
-        #     {
-        #         "text": "Household",
-        #         "icon": "pencil",
-        #         "height": dp(56),
-        #         "viewclass": "IconListItem",
-        #         "on_release": lambda x="7": self.menu_callback(x)
-        #     }
-        # ]
-        #
-        # self.menu_items = MDDropdownMenu(
-        #     caller=self.screen.ids.field,
-        #     items=menu,
-        #     position="bottom",
-        #     width_mult=4
-        # )
+        self.z: list[float] = []
+        self.emp_id = 0
+        self.conn = None
+        self.cursor = None
 
         menu_prod = [
             {
                 "viewclass": "IconListItem",
-                "text": 'Stationary',
+                "text": "Stationary",
                 "height": dp(56),
                 "icon": "pencil",
-                "on_release": lambda y="0": self.menu_callback_prod(y)
+                "on_release": lambda y="0": self.menu_callback_prod(y),
             },
             {
                 "height": dp(56),
-                "text": 'Grocery',
+                "text": "Grocery",
                 "icon": "barley",
                 "viewclass": "IconListItem",
-                "on_release": lambda y="1": self.menu_callback_prod(y)
+                "on_release": lambda y="1": self.menu_callback_prod(y),
             },
             {
                 "text": "Fruits",
                 "icon": "fruit-cherries",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda y="2": self.menu_callback_prod(y)
+                "on_release": lambda y="2": self.menu_callback_prod(y),
             },
             {
-                "text": "Vegeatables",
-                "icon": "weather-night",
+                "text": "Vegetables",
+                "icon": "sprout",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda y="3": self.menu_callback_prod(y)
+                "on_release": lambda y="3": self.menu_callback_prod(y),
             },
             {
                 "text": "Frozen department",
-                "icon": "coffee",
+                "icon": "snowflake",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda y="4": self.menu_callback_prod(y)
+                "on_release": lambda y="4": self.menu_callback_prod(y),
             },
             {
                 "text": "Clothes",
-                "icon": "pill",
+                "icon": "tshirt-crew",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda y="5": self.menu_callback_prod(y)
+                "on_release": lambda y="5": self.menu_callback_prod(y),
             },
             {
                 "text": "Kid Section",
                 "icon": "cart-outline",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda y="6": self.menu_callback_prod(y)
+                "on_release": lambda y="6": self.menu_callback_prod(y),
             },
             {
                 "text": "Household",
-                "icon": "pencil",
+                "icon": "home",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda y="7": self.menu_callback_prod(y)
-            }
+                "on_release": lambda y="7": self.menu_callback_prod(y),
+            },
         ]
         self.menuitems = MDDropdownMenu(
             caller=self.screen.ids.field,
             items=menu_prod,
             position="bottom",
-            width_mult=4
+            width_mult=4,
         )
+
         menu_supp = [
             {
                 "viewclass": "IconListItem",
-                "text": '1:Stationary:Kumar',
+                "text": "1:Stationary:Kumar",
                 "height": dp(56),
                 "icon": "pencil",
-                "on_release": lambda w="0": self.depart_call(w)
+                "on_release": lambda w="0": self.depart_call(w),
             },
             {
                 "height": dp(56),
-                "text": '2:Grocery:Gowda',
+                "text": "2:Grocery:Gowda",
                 "icon": "barley",
                 "viewclass": "IconListItem",
-                "on_release": lambda w="1": self.depart_call(w)
+                "on_release": lambda w="1": self.depart_call(w),
             },
             {
                 "text": "3:Clothes:Pandey",
-                "icon": "fruit-cherries",
+                "icon": "tshirt-crew",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda w="2": self.depart_call(w)
+                "on_release": lambda w="2": self.depart_call(w),
             },
             {
                 "text": "4:Fruits:Sharma",
-                "icon": "weather-night",
+                "icon": "fruit-cherries",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda w="3": self.depart_call(w)
+                "on_release": lambda w="3": self.depart_call(w),
             },
             {
-                "text": "5:Vegeatables:Thakur",
-                "icon": "coffee",
+                "text": "5:Vegetables:Thakur",
+                "icon": "sprout",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda w="4": self.depart_call(w)
+                "on_release": lambda w="4": self.depart_call(w),
             },
             {
-                "text": "6:Frozen_department:gokul",
-                "icon": "coffee",
+                "text": "6:Frozen_department:Gokul",
+                "icon": "snowflake",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda w="5": self.depart_call(w)
+                "on_release": lambda w="5": self.depart_call(w),
             },
             {
                 "text": "7:Kid_section:Prashanth",
-                "icon": "coffee",
+                "icon": "cart-outline",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda w="6": self.depart_call(w)
+                "on_release": lambda w="6": self.depart_call(w),
             },
             {
                 "text": "8:Household:Sulaiman",
-                "icon": "coffee",
+                "icon": "home",
                 "height": dp(56),
                 "viewclass": "IconListItem",
-                "on_release": lambda w="7": self.depart_call(w)
-            }
-
+                "on_release": lambda w="7": self.depart_call(w),
+            },
         ]
-
         self.suppitems = MDDropdownMenu(
             caller=self.screen.ids.field_,
             items=menu_supp,
             position="bottom",
-            width_mult=4
+            width_mult=4,
         )
 
-    def menu_callback(self, text_item):
-        if text_item == '0':
-            print("0")
-        elif text_item == '1':
-            print("1")
-        elif text_item == '2':
-            print("2")
-        elif text_item == '3':
-            print("3")
-        elif text_item == '4':
-            print("4")
-        elif text_item == '5':
-            print("5")
-        elif text_item == '6':
-            print("6")
-        elif text_item == '7':
-            print("7")
-        elif text_item == '8':
-            print("8")
-        else:
-            print("lala")
+    def _get_cursor(self):
+        """Lazily open a MySQL connection and return (conn, cursor), or (None, None) on failure."""
+        if self.conn is not None and self.conn.is_connected():
+            return self.conn, self.cursor
+        try:
+            self.conn = create_db_connection()
+            self.cursor = self.conn.cursor()
+            return self.conn, self.cursor
+        except Exception as exc:
+            LOGGER.error("Database connection failed: %s", exc)
+            if self.root and "login_status" in self.root.ids:
+                self.root.ids.login_status.text = f"Database error: {exc}"
+            return None, None
 
-    def depart_call(self,dept_text):
-        if dept_text == '0':
-            self.supp=1
-        elif dept_text == '1':
-            self.supp==2
-        elif dept_text == '2':
-            self.supp=6
-        elif dept_text == '3':
-            self.supp=3
-        elif dept_text == '4':
-            self.supp=4
-        elif dept_text=='5':
-            self.supp=5
-        elif dept_text=='6':
-            self.supp=7
-        elif dept_text=='7':
-            self.supp=8
+    def on_stop(self):
+        if self.cursor is not None:
+            try:
+                self.cursor.close()
+            except Exception:
+                pass
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
 
+    def depart_call(self, dept_text):
+        self.supp = SUPPLIER_ID_BY_INDEX.get(str(dept_text), 0)
+        self.suppitems.dismiss()
 
     def menu_callback_prod(self, text_item_prod):
-        if text_item_prod == '0':
-            self.prod='stationary'
-        elif text_item_prod == '1':
-            self.prod='grocery'
-        elif text_item_prod == '2':
-            self.prod='fruits'
-        elif text_item_prod == '3':
-            self.prod='vegetables'
-        elif text_item_prod == '4':
-            self.prod='frozen department'
-        elif text_item_prod == '5':
-            self.prod='clothes'
-        elif text_item_prod == '6':
-            self.prod='kid section'
-        elif text_item_prod == '7':
-            self.prod='household'
-        else:
-            print("lala")
-
-
-
-
-    def login(self,loginuser,password):
-        if self.root.ids.password.text==" " and self.root.ids.loginuser.text==" ":
-            self.var=1
-            return self.var
-        else:
-            self.var=0
-            return self.var
-
-    def loging(self):
-        if self.var==1:
-            self.root.ids.appbutton.disabled=False
-        else:
-            self.root.ids.appbutton.disabled=True
-
-    def log_out(self):
-        self.root.ids.appbutton.disabled = True
+        self.prod = PRODUCT_TYPE_BY_INDEX.get(str(text_item_prod), "")
+        self.menuitems.dismiss()
 
     def on_save_2(self, instance, value_2, date_range):
-        self.value_2=value_2
-        print(value_2)
+        self.value_2 = value_2
+
     def on_cancel_2(self, instance, value):
         pass
 
@@ -350,9 +331,10 @@ class Example(MDApp):
         date_dialog = MDDatePicker()
         date_dialog.bind(on_save=self.on_save_2, on_cancel=self.on_cancel_2)
         date_dialog.open()
+
     def on_save(self, instance, value, date_range):
-        self.value=value
-        print(value)
+        self.value = value
+
     def on_cancel(self, instance, value):
         pass
 
@@ -362,8 +344,8 @@ class Example(MDApp):
         date_dialog.open()
 
     def on_save_3(self, instance, value_3, date_range):
-        self.value_3=value_3
-        print(value_3)
+        self.value_3 = value_3
+
     def on_cancel_3(self, instance, value):
         pass
 
@@ -372,196 +354,371 @@ class Example(MDApp):
         date_dialog.bind(on_save=self.on_save_3, on_cancel=self.on_cancel_3)
         date_dialog.open()
 
-
     def custpress(self):
-        c.execute("select max(cid) from customer;")
-        val=c.fetchall()
-        top=val[0][0]
-        print(top)
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        name = self.root.ids.name.text.strip()
+        address = self.root.ids.address_c.text.strip()
+        phone = parse_int_field(self.root.ids.number.text, "phone")
+        if not name or not address or phone is None or self.value is None:
+            LOGGER.warning("Please fill customer name, address, phone, and join date.")
+            return
 
-        top=top+1
-        name=self.root.ids.name.text
-        address=self.root.ids.address_c.text
-        num=int(self.root.ids.number.text)
-        c.execute("insert into customer values(%s,%s,%s,0,%s,%s,%s)",(top,name,self.value,address,num,self.emp_id,))
+        cur.execute("SELECT MAX(cid) FROM customer")
+        top = next_id_from_max(cur.fetchall())
+        cur.execute(
+            "INSERT INTO customer (cid, cname, cjoindate, money_spent, caddress, phone, employee_id) "
+            "VALUES (%s, %s, %s, 0, %s, %s, %s)",
+            (top, name, self.value, address, str(phone), self.emp_id),
+        )
         conn.commit()
 
     def prodpress(self):
-        c.execute("select max(pid) from product;")
-        val = c.fetchall()
-        top = val[0][0]
-        print(top)
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        prodname = self.root.ids.prodid.text.strip()
+        mrp = parse_float_field(self.root.ids.markp.text, "mrp")
+        cp = parse_float_field(self.root.ids.costp.text, "cp")
+        if not prodname or not self.prod or self.supp <= 0 or mrp is None or cp is None:
+            LOGGER.warning("Please fill product name, type, supplier, MRP, and cost price.")
+            return
 
-        top=top+1
-        prodname=self.root.ids.prodid.text
-        mrp=int(self.root.ids.markp.text)
-        cp=int(self.root.ids.costp.text)
-        c.execute("insert into product values(%s,%s,%s,%s,%s,%s)",(top,prodname,self.prod,mrp,cp,self.supp,))
+        cur.execute("SELECT MAX(pid) FROM product")
+        top = next_id_from_max(cur.fetchall())
+        cur.execute(
+            "INSERT INTO product (pid, pname, product_type, mrp, cp, supplier_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (top, prodname, self.prod, mrp, cp, self.supp),
+        )
         conn.commit()
 
     def promopress(self):
-        c.execute("select max(promo_id) from promo;")
-        val = c.fetchall()
-        top = val[0][0]
-        print(top)
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        disc = parse_int_field(self.root.ids.discount.text, "discount")
+        dept_name = self.root.ids.departpromo.text.strip()
+        if disc is None or not (0 <= disc <= 100) or not dept_name or self.value is None:
+            LOGGER.warning("Please provide a valid discount (0-100), department, and validity date.")
+            return
 
-        top=top+1
-        disc=int(self.root.ids.discount.text)
-        self.dept = self.root.ids.departpromo.text
-        c.execute("select did from department where dept_name=%s", (self.dept,))
-        did = c.fetchall()
-        didp=did[0][0]
+        cur.execute("SELECT did FROM department WHERE dept_name = %s", (dept_name,))
+        did_rows = cur.fetchall()
+        if not did_rows:
+            LOGGER.warning("Department not found: %s", dept_name)
+            return
+        didp = did_rows[0][0]
 
-        c.execute("insert into promo values(%s,%s,%s,%s)",(top,disc,self.value,didp,))
+        cur.execute("SELECT MAX(promo_id) FROM promo")
+        top = next_id_from_max(cur.fetchall())
+        cur.execute(
+            "INSERT INTO promo (promo_id, discount, validity, dept) VALUES (%s, %s, %s, %s)",
+            (top, disc, self.value, didp),
+        )
         conn.commit()
 
     def updatepr(self):
-        prc=self.root.ids.promoin.text
-        disprt=int(self.root.ids.discountmf.text)
-        c.execute("update promo set discount=%s where promo_id=%s",(disprt,prc))
-        c.execute("update promo set validity=%s where promo_id=%s", (self.value, prc))
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        promo_id = parse_int_field(self.root.ids.promoin.text, "promo_id")
+        disprt = parse_int_field(self.root.ids.discountmf.text, "discount")
+        if promo_id is None or disprt is None or not (0 <= disprt <= 100):
+            LOGGER.warning("Invalid promo_id or discount value.")
+            return
+
+        cur.execute("UPDATE promo SET discount = %s WHERE promo_id = %s", (disprt, promo_id))
+        if self.value is not None:
+            cur.execute("UPDATE promo SET validity = %s WHERE promo_id = %s", (self.value, promo_id))
         conn.commit()
 
     def displaycust(self):
-        c.execute("6 are ",(self.root.ids.empins.text,))
-        discust=c.fetchall()
-        print(discust)
-        for row in discust:
-            cname=row[0]
-            cjoindate=row[1]
-            money_spent=row[2]
-            caddress=row[3]
-            phone=row[4]
-            self.root.ids.discname.text = f' {cname}\n'
-            self.root.ids.discjoin.text = f' {cjoindate}\n'
-            self.root.ids.dismoney.text = f' {money_spent}\n'
-            self.root.ids.discaddress.text = f' {caddress}\n'
-            self.root.ids.discphone.text = f' {phone}\n'
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        emp_id = parse_int_field(self.root.ids.empins.text, "employee_id")
+        self.root.ids.discname.text = ""
+        self.root.ids.discjoin.text = ""
+        self.root.ids.dismoney.text = ""
+        self.root.ids.discaddress.text = ""
+        self.root.ids.discphone.text = ""
+        if emp_id is None:
+            self.root.ids.discname.text = "Invalid Employee ID"
+            return
+
+        cur.execute(
+            "SELECT cname, cjoindate, money_spent, caddress, phone "
+            "FROM customer WHERE employee_id = %s",
+            (emp_id,),
+        )
+        discust = cur.fetchall()
+        if not discust:
+            self.root.ids.discname.text = "No customers found."
+            return
+
+        for cname, cjoindate, money_spent, caddress, phone in discust:
+            self.root.ids.discname.text += f" {cname}\n"
+            self.root.ids.discjoin.text += f" {cjoindate}\n"
+            self.root.ids.dismoney.text += f" {money_spent}\n"
+            self.root.ids.discaddress.text += f" {caddress}\n"
+            self.root.ids.discphone.text += f" {phone}\n"
 
     def releasepb(self):
-        self.dptc = self.root.ids.textu.text
-        c.execute("SELECT discount, validity, promo_id FROM promo WHERE dept IN (SELECT did FROM department WHERE dept_name = %s)",(self.dptc,))
-        dispc = c.fetchall()
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        self.root.ids.discountp.text = ""
+        self.root.ids.validityp.text = ""
+        self.root.ids.deptp.text = ""
 
-        for row in dispc:
-            discount = row[0]
-            validity = row[1]
-            promo_id = row[2]
-            self.root.ids.discountp.text += f' {discount}\n'
-            self.root.ids.validityp.text += f' {validity}\n'
-            self.root.ids.deptp.text += f' {promo_id}\n'
+        dptc = self.root.ids.textu.text.strip()
+        if not dptc:
+            self.root.ids.discountp.text = "Enter a department name."
+            return
+
+        cur.execute(
+            "SELECT discount, validity, promo_id FROM promo "
+            "WHERE dept IN (SELECT did FROM department WHERE dept_name = %s)",
+            (dptc,),
+        )
+        dispc = cur.fetchall()
+        for discount, validity, promo_id in dispc:
+            self.root.ids.discountp.text += f" {discount}\n"
+            self.root.ids.validityp.text += f" {validity}\n"
+            self.root.ids.deptp.text += f" {promo_id}\n"
 
     def employeepress(self):
-        c.execute("select max(EMPLOYEE_ID) from employees;")
-        val = c.fetchall()
-        top = val[0][0]
-        print(top)
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        emp_name = self.root.ids.empname.text.strip()
+        address = self.root.ids.address.text.strip()
+        salary = parse_float_field(self.root.ids.salary.text, "salary")
+        if not emp_name or not self.prod or salary is None or self.value is None or self.value_2 is None:
+            LOGGER.warning("Please fill employee name, department, salary, DOB, and join date.")
+            return
 
-        top = top + 1
-        sal=self.root.ids.salary.text
-        c.execute("insert into employees values(%s,%s,%s,%s,%s,%s,%s,%s)",(top,self.root.ids.empname.text,self.prod,self.root.ids.address.text,self.value,sal,self.value_2,self.value_3))
+        cur.execute("SELECT MAX(EMPLOYEE_ID) FROM employees")
+        top = next_id_from_max(cur.fetchall())
+        cur.execute(
+            "INSERT INTO employees "
+            "(EMPLOYEE_ID, employee_name, DEPARTMENT, ADDRESS, dob, EMPLOYEE_SALARY, join_date, EMPLOYEE_END_DATE) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (top, emp_name, self.prod, address, self.value, salary, self.value_2, self.value_3),
+        )
         conn.commit()
 
     def empdel(self):
-        c.execute("delete from employees where employee_id=%s",(self.root.ids.empid_d.text,))
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        emp_id = parse_int_field(self.root.ids.empid_d.text, "employee_id")
+        if emp_id is None:
+            return
+        cur.execute("DELETE FROM employees WHERE EMPLOYEE_ID = %s", (emp_id,))
         conn.commit()
 
     def employeeundercust(self):
-        c.execute(
-            "select employee_name from employees where employee_id in(select employee_id from customer where cid=%s)",
-            (self.root.ids.check.text,))
-        t=c.fetchall()
-        for row in t:
-            cname = row[0]
-            self.root.ids.outputofemp.text += f' {cname}\n'
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        self.root.ids.outputofemp.text = ""
+        cid = parse_int_field(self.root.ids.check.text, "cid")
+        if cid is None:
+            self.root.ids.outputofemp.text = "Invalid Customer ID"
+            return
+
+        cur.execute(
+            "SELECT employee_name FROM employees "
+            "WHERE EMPLOYEE_ID IN (SELECT employee_id FROM customer WHERE cid = %s)",
+            (cid,),
+        )
+        for (cname,) in cur.fetchall():
+            self.root.ids.outputofemp.text += f" {cname}\n"
 
     def delpromo(self):
-        c.execute("delete from promo where promo_id =%s",(self.root.ids.promo_id_delete.text,))
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        promo_id = parse_int_field(self.root.ids.promo_id_delete.text, "promo_id")
+        if promo_id is None:
+            return
+        cur.execute("DELETE FROM promo WHERE promo_id = %s", (promo_id,))
         conn.commit()
 
     def pressedempall(self):
-        c.execute("select * from employees;")
-        t=c.fetchall()
-        print(t)
-        for i in t:
-            cname=i[1]
-            self.root.ids.outputofemp.text+=f' {cname}\n'
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        self.root.ids.outputofemp.text = ""
+        cur.execute("SELECT EMPLOYEE_ID, employee_name FROM employees")
+        for _, cname in cur.fetchall():
+            self.root.ids.outputofemp.text += f" {cname}\n"
 
     def addtransaction(self):
-        nig=int(self.root.ids.data.text)
-        print(nig)
-        print(type(nig))
-        c.execute("select cp from product where pid =%s",(nig,))
-        t=c.fetchall()
-        val=t[0][0]*int(self.root.ids.quant.text)
-        self.root.ids.curprice.text='Price        '+str(val)
-        self.z.append(val)
-        val=0
+        conn, cur = self._get_cursor()
+        if cur is None:
+            self.root.ids.curprice.text = "Database unavailable"
+            return
+
+        pid = parse_int_field(self.root.ids.data.text, "pid")
+        qty = parse_int_field(self.root.ids.quant.text, "qty")
+        if pid is None or qty is None or qty <= 0:
+            self.root.ids.curprice.text = "Enter valid Product ID & Quantity"
+            return
+
+        cur.execute("SELECT mrp FROM product WHERE pid = %s", (pid,))
+        rows = cur.fetchall()
+        if not rows:
+            self.root.ids.curprice.text = f"Product ID {pid} not found"
+            return
+
+        line_total = calculate_line_total(rows[0][0], qty)
+        self.root.ids.curprice.text = f"Price: Rs:{line_total:.2f}"
+        self.z.append(line_total)
+        self.root.ids.bill.text = f"Bill: Rs:{sum(self.z):.2f}"
+
     def addtobill(self):
-        total=sum(self.z)
-        self.root.ids.curprice.text="Price      Rs:0"
-        self.root.ids.bill.text = str(total)
+        """Reset current transaction cart and bill UI."""
+        self.z.clear()
+        self.root.ids.curprice.text = "Price:         Rs:0"
+        self.root.ids.bill.text = "Bill: Rs:0"
+        self.root.ids.add.disabled = False
 
     def empupdate(self):
-        emp_id=int(self.root.ids.emp_id.text)
-        c.execute('update employees set DEPARTMENT=%s where employee_id=%s',(self.prod,emp_id,))
-        c.execute('update employees set ADDRESS=%s where employee_id=%s', (self.root.ids.address_u.text, emp_id,))
-        c.execute('update employees set EMPLOYEE_SALARY=%s where employee_id=%s', (self.root.ids.salary_u.text, emp_id,))
-        c.execute('update employees set EMPLOYEE_END_DATE=%s where employee_id=%s', (self.value_3, emp_id,))
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        emp_id = parse_int_field(self.root.ids.emp_id.text, "employee_id")
+        salary = parse_float_field(self.root.ids.salary_u.text, "salary")
+        if emp_id is None or salary is None:
+            return
+        cur.execute("UPDATE employees SET DEPARTMENT = %s WHERE EMPLOYEE_ID = %s", (self.prod, emp_id))
+        cur.execute(
+            "UPDATE employees SET ADDRESS = %s WHERE EMPLOYEE_ID = %s",
+            (self.root.ids.address_u.text.strip(), emp_id),
+        )
+        cur.execute("UPDATE employees SET EMPLOYEE_SALARY = %s WHERE EMPLOYEE_ID = %s", (salary, emp_id))
+        if self.value_3 is not None:
+            cur.execute(
+                "UPDATE employees SET EMPLOYEE_END_DATE = %s WHERE EMPLOYEE_ID = %s",
+                (self.value_3, emp_id),
+            )
         conn.commit()
 
     def displaydeptproduct(self):
-        c.execute("select pname from product where product_type in(select dept_name from department where did in(select did from department where dept_name=%s));",(self.root.ids.productdeptdisplayed.text,))
-        t=c.fetchall()
-        print(t)
-        for i in t:
-            cname = i[0]
-            self.root.ids.prodnameout.text += f' {cname}\n'
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        self.root.ids.prodidout.text = ""
+        self.root.ids.prodnameout.text = ""
+        dept_name = self.root.ids.productdeptdisplayed.text.strip()
+        if not dept_name:
+            self.root.ids.prodnameout.text = "Enter a department name."
+            return
+
+        cur.execute(
+            "SELECT pid, pname FROM product WHERE product_type IN "
+            "(SELECT dept_name FROM department WHERE dept_name = %s)",
+            (dept_name,),
+        )
+        for pid, pname in cur.fetchall():
+            self.root.ids.prodidout.text += f" {pid}\n"
+            self.root.ids.prodnameout.text += f" {pname}\n"
 
     def displayedallproduct(self):
-        c.execute("select pname,pid from product")
-        t=c.fetchall()
-        for i in t:
-            pname=i[0]
-            pid=i[1]
-            self.root.ids.prodidout.text += f' {pid}\n'
-            self.root.ids.prodnameout.text += f' {pname}\n'
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        self.root.ids.prodidout.text = ""
+        self.root.ids.prodnameout.text = ""
+        cur.execute("SELECT pname, pid FROM product")
+        for pname, pid in cur.fetchall():
+            self.root.ids.prodidout.text += f" {pid}\n"
+            self.root.ids.prodnameout.text += f" {pname}\n"
 
     def updateprod(self):
-        c.execute("update product set mrp = %s where pid=%s",(self.root.ids.updatedmrp.text,self.root.ids.produpdate.text,))
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        pid = parse_int_field(self.root.ids.produpdate.text, "pid")
+        mrp = parse_float_field(self.root.ids.updatedmrp.text, "mrp")
+        if pid is None or mrp is None:
+            return
+        cur.execute("UPDATE product SET mrp = %s WHERE pid = %s", (mrp, pid))
         conn.commit()
 
     def delprod(self):
-        c.execute("delete from product where pid=%s",(self.root.ids.proddelid.text,))
+        conn, cur = self._get_cursor()
+        if cur is None:
+            return
+        pid = parse_int_field(self.root.ids.proddelid.text, "pid")
+        if pid is None:
+            return
+        cur.execute("DELETE FROM product WHERE pid = %s", (pid,))
         conn.commit()
 
     def employeeidsel(self):
-        self.emp_id=int(self.root.ids.curemp.text)
+        emp_id = parse_int_field(self.root.ids.curemp.text, "employee_id")
+        if emp_id is not None:
+            self.emp_id = emp_id
 
     def fulltransaction(self):
-        l = sum(self.z)
-        c.execute("select discount from promo where promo_id = %s", (self.root.ids.prm.text,))
-        t = c.fetchall()
-        x = t[0][0]
-        l = l - (l * (x / 100))
-        self.root.ids.bill.text="Bill is:"+str(l)
-        self.root.ids.add.disabled=True
-        c.execute("update customer set money_spent=%s where cid=%s",(l,self.root.ids.custid.text,))
-        c.execute("update customer set employee_id=%s where cid=%s", (self.emp_id, self.root.ids.custid.text,))
-        conn.commit()
+        conn, cur = self._get_cursor()
+        if cur is None:
+            self.root.ids.bill.text = "Database unavailable"
+            return
+
+        if not self.z:
+            self.root.ids.bill.text = "Bill: Rs:0 (no items)"
+            return
+
+        promo_text = self.root.ids.prm.text.strip()
+        discount = 0.0
+        if promo_text:
+            promo_id = parse_int_field(promo_text, "promo_id")
+            if promo_id is not None:
+                cur.execute("SELECT discount FROM promo WHERE promo_id = %s", (promo_id,))
+                rows = cur.fetchall()
+                if rows:
+                    discount = float(rows[0][0])
+                else:
+                    LOGGER.warning("Promo code %s not found; applying 0%% discount.", promo_text)
+            else:
+                LOGGER.warning("Invalid promo code %r; applying 0%% discount.", promo_text)
+
+        final_total = calculate_discounted_bill(self.z, discount)
+        self.root.ids.bill.text = f"Bill is: Rs:{final_total:.2f}"
+
+        cust_id = parse_int_field(self.root.ids.custid.text, "customer_id")
+        if cust_id is not None:
+            cur.execute(
+                "UPDATE customer "
+                "SET money_spent = COALESCE(money_spent, 0) + %s, employee_id = %s "
+                "WHERE cid = %s",
+                (final_total, self.emp_id, cust_id),
+            )
+            conn.commit()
+
+        self.z.clear()
+        self.root.ids.add.disabled = False
 
     def checkedlog(self):
-        if (
-            ADMIN_PASSWORD
-            and self.root.ids.username.text == ADMIN_USER
-            and self.root.ids.password.text == ADMIN_PASSWORD
-        ):
-            self.root.ids.loggedin.disabled=False
-        else:
-            self.root.ids.loggedin.disabled=True
+        ok, message = verify_admin_credentials(
+            self.root.ids.username.text,
+            self.root.ids.password.text,
+        )
+        self.root.ids.loggedin.disabled = not ok
+        if "login_status" in self.root.ids:
+            self.root.ids.login_status.text = message
+
     def build(self):
         self.theme_cls.theme_style = "Dark"
         self.theme_cls.primary_palette = "Blue"
         return self.screen
 
-Example().run()
+
+if __name__ == "__main__":
+    Example().run()
